@@ -27,6 +27,8 @@ def presupuestos(request: Request, period: str | None = None,
             anio, mes = int(y), int(m)
         except ValueError:
             pass
+    if not (1900 <= anio <= 2100) or not (1 <= mes <= 12):
+        anio, mes = today.year, today.month
     data = finance.budget_for_month(db, user.id, anio, mes)
     return templates.TemplateResponse("presupuestos.html", {
         "request": request, "user": user, "active": "presupuestos",
@@ -41,6 +43,10 @@ def presupuestos(request: Request, period: str | None = None,
 def guardar(request: Request, anio: int = Form(...), mes: int = Form(...),
             category_id: int = Form(...), importe: float = Form(0.0),
             db: Session = Depends(get_db), user: User = Depends(require_user)):
+    from ..models import Category
+    if not (1 <= mes <= 12) or not db.query(Category).filter(
+            Category.id == category_id, Category.user_id == user.id).first():
+        return RedirectResponse("/presupuestos", status_code=303)
     b = (db.query(Budget).filter(Budget.user_id == user.id, Budget.category_id == category_id,
                                  Budget.anio == anio, Budget.mes == mes).first())
     if b:

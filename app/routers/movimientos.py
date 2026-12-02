@@ -3,7 +3,8 @@ from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, selectinload
 
 from ..db import get_db
 from ..deps import require_user
@@ -14,17 +15,49 @@ from ..services import finance, export, recurring
 
 router = APIRouter()
 
+TIPOS = ("gasto", "ingreso", "transferencia")
+
+
+def _int(v):
+    try:
+        return int(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _own_account(db: Session, uid: int, aid):
+    aid = _int(aid)
+    if aid is None:
+        return None
+    return db.query(Account).filter(Account.id == aid, Account.user_id == uid).first()
+
+
+def _own_category(db: Session, uid: int, cid):
+    cid = _int(cid)
+    if cid is None:
+        return None
+    return db.query(Category).filter(Category.id == cid, Category.user_id == uid).first()
+
+
+def _safe_next(n: str) -> str:
+    return n if n.startswith("/") and not n.startswith("//") and "\\" not in n else "/"
+
 
 def _filtered(db: Session, user_id: int, q, tipo, cuenta, categoria, desde, hasta):
-    query = db.query(Transaction).filter(Transaction.user_id == user_id)
+    query = (db.query(Transaction)
+             .options(selectinload(Transaction.account), selectinload(Transaction.category),
+                      selectinload(Transaction.cuenta_destino))
+             .filter(Transaction.user_id == user_id))
     if q:
         query = query.filter(Transaction.concepto.ilike(f"%{q}%"))
-    if tipo in ("gasto", "ingreso", "transferencia"):
+    if tipo in TIPOS:
         query = query.filter(Transaction.tipo == tipo)
-    if cuenta:
-        query = query.filter(Transaction.account_id == int(cuenta))
-    if categoria:
-        query = query.filter(Transaction.category_id == int(categoria))
+    cid = _int(cuenta)
+    if cid is not None:
+        query = query.filter(or_(Transaction.account_id == cid, Transaction.cuenta_destino_id == cid))
+    catid = _int(categoria)
+    if catid is not None:
+        query = query.filter(Transaction.category_id == catid)
     if desde:
         try:
             query = query.filter(Transaction.fecha >= date.fromisoformat(desde))
@@ -105,7 +138,7 @@ def editar_form(tid: int, request: Request,
 
 @router.post("/movimientos/nuevo")
 def crear(request: Request, concepto: str = Form(...), importe: float = Form(...),
-          tipo: str = Form("gasto"), account_id: int = Form(...),
+          tipo: str = Form("gasto"), account_id: str = Form(...),
           category_id: str = Form(""), cuenta_destino_id: str = Form(""),
           fecha: str = Form(""), nota: str = Form(""),
           es_reintegrable: str = Form(""),
@@ -114,20 +147,26 @@ def crear(request: Request, concepto: str = Form(...), importe: float = Form(...
         f = date.fromisoformat(fecha) if fecha else date.today()
     except ValueError:
         f = date.today()
+    if tipo not in TIPOS:
+        tipo = "gasto"
+    acc = _own_account(db, user.id, account_id)
+    if not acc or not importe:
+        return RedirectResponse("/movimientos", status_code=303)
     if tipo == "transferencia":
-        destino = int(cuenta_destino_id) if cuenta_destino_id else None
+        dest = _own_account(db, user.id, cuenta_destino_id)
         # Una transferencia necesita una cuenta destino distinta del origen.
-        if not destino or destino == account_id:
+        if not dest or dest.id == acc.id:
             return RedirectResponse("/movimientos", status_code=303)
         t = Transaction(
-            user_id=user.id, account_id=account_id, cuenta_destino_id=destino,
+            user_id=user.id, account_id=acc.id, cuenta_destino_id=dest.id,
             category_id=None, concepto=concepto.strip() or "Transferencia",
             importe=abs(importe), tipo="transferencia", fecha=f, nota=nota,
             es_reintegrable=False)
     else:
+        cat = _own_category(db, user.id, category_id)
         t = Transaction(
-            user_id=user.id, account_id=account_id,
-            category_id=int(category_id) if category_id else None,
+            user_id=user.id, account_id=acc.id,
+            category_id=cat.id if cat else None,
             concepto=concepto.strip() or "Movimiento", importe=abs(importe), tipo=tipo,
             fecha=f, nota=nota, es_reintegrable=bool(es_reintegrable))
     db.add(t)
@@ -137,13 +176,20 @@ def crear(request: Request, concepto: str = Form(...), importe: float = Form(...
 
 @router.post("/movimientos/{tid}/editar")
 def editar(tid: int, concepto: str = Form(...), importe: float = Form(...),
-           tipo: str = Form("gasto"), account_id: int = Form(...),
+           tipo: str = Form("gasto"), account_id: str = Form(...),
            category_id: str = Form(""), cuenta_destino_id: str = Form(""),
            fecha: str = Form(""), nota: str = Form(""),
            es_reintegrable: str = Form(""), reintegrado: str = Form(""),
            db: Session = Depends(get_db), user: User = Depends(require_user)):
     t = db.query(Transaction).filter(Transaction.id == tid, Transaction.user_id == user.id).first()
-    if t:
+    acc = _own_account(db, user.id, account_id)
+    if tipo not in TIPOS:
+        tipo = "gasto"
+    if t and acc and importe:
+        dest = _own_account(db, user.id, cuenta_destino_id) if tipo == "transferencia" else None
+        if tipo == "transferencia" and (not dest or dest.id == acc.id):
+            # Sin destino válido no se guarda (antes el dinero "desaparecía").
+            return RedirectResponse(f"/movimientos/{tid}/editar", status_code=303)
         try:
             t.fecha = date.fromisoformat(fecha) if fecha else t.fecha
         except ValueError:
@@ -151,18 +197,17 @@ def editar(tid: int, concepto: str = Form(...), importe: float = Form(...),
         t.concepto = concepto.strip() or t.concepto
         t.importe = abs(importe)
         t.tipo = tipo
-        t.account_id = account_id
+        t.account_id = acc.id
         t.nota = nota
         if tipo == "transferencia":
-            destino = int(cuenta_destino_id) if cuenta_destino_id else None
-            if destino and destino != account_id:
-                t.cuenta_destino_id = destino
+            t.cuenta_destino_id = dest.id
             t.category_id = None
             t.es_reintegrable = False
             t.reintegrado = False
         else:
+            cat = _own_category(db, user.id, category_id)
             t.cuenta_destino_id = None
-            t.category_id = int(category_id) if category_id else None
+            t.category_id = cat.id if cat else None
             t.es_reintegrable = bool(es_reintegrable)
             t.reintegrado = bool(reintegrado)
         save(db)
@@ -198,9 +243,15 @@ def export_mov(fmt: str = "csv", q: str = "", tipo: str = "", cuenta: str = "",
 # Movimientos recurrentes / programados
 # ---------------------------------------------------------------------------
 
-def _parse_rec_form(concepto, importe, tipo, account_id, category_id,
+def _parse_rec_form(db, uid, concepto, importe, tipo, account_id, category_id,
                     cuenta_destino_id, nota, es_reintegrable, frecuencia,
                     dia_mes, mes, fecha_inicio, fecha_fin, modo):
+    """Devuelve el dict de datos o None si el formulario no es válido."""
+    if tipo not in TIPOS:
+        tipo = "gasto"
+    acc = _own_account(db, uid, account_id)
+    if not acc or not importe:
+        return None
     try:
         ini = date.fromisoformat(fecha_inicio) if fecha_inicio else date.today()
     except ValueError:
@@ -211,54 +262,56 @@ def _parse_rec_form(concepto, importe, tipo, account_id, category_id,
             fin = date.fromisoformat(fecha_fin)
         except ValueError:
             fin = None
-    dia = max(1, min(31, int(dia_mes or 1)))
+    dia = max(1, min(31, _int(dia_mes) or 1))
     frecuencia = frecuencia if frecuencia in ("mensual", "anual") else "mensual"
     modo = modo if modo in ("automatico", "propuesta") else "automatico"
     mes_val = None
     if frecuencia == "anual":
-        mes_val = max(1, min(12, int(mes))) if mes else ini.month
+        mes_val = max(1, min(12, _int(mes) or ini.month))
     data = {
         "concepto": (concepto or "").strip() or "Movimiento",
         "importe": abs(importe), "tipo": tipo,
-        "account_id": account_id,
+        "account_id": acc.id,
         "frecuencia": frecuencia, "dia_mes": dia, "mes": mes_val,
         "fecha_inicio": ini, "fecha_fin": fin, "modo": modo,
         "nota": nota or "",
     }
     if tipo == "transferencia":
-        destino = int(cuenta_destino_id) if cuenta_destino_id else None
-        data["cuenta_destino_id"] = destino if destino and destino != account_id else None
+        dest = _own_account(db, uid, cuenta_destino_id)
+        if not dest or dest.id == acc.id:
+            return None
+        data["cuenta_destino_id"] = dest.id
         data["category_id"] = None
         data["es_reintegrable"] = False
     else:
+        cat = _own_category(db, uid, category_id)
         data["cuenta_destino_id"] = None
-        data["category_id"] = int(category_id) if category_id else None
+        data["category_id"] = cat.id if cat else None
         data["es_reintegrable"] = bool(es_reintegrable)
     return data
 
 
 @router.post("/recurrentes/nuevo")
 def rec_crear(concepto: str = Form(...), importe: float = Form(...),
-              tipo: str = Form("gasto"), account_id: int = Form(...),
+              tipo: str = Form("gasto"), account_id: str = Form(...),
               category_id: str = Form(""), cuenta_destino_id: str = Form(""),
               nota: str = Form(""), es_reintegrable: str = Form(""),
               frecuencia: str = Form("mensual"), dia_mes: str = Form("1"),
               mes: str = Form(""), fecha_inicio: str = Form(""),
               fecha_fin: str = Form(""), modo: str = Form("automatico"),
               db: Session = Depends(get_db), user: User = Depends(require_user)):
-    data = _parse_rec_form(concepto, importe, tipo, account_id, category_id,
+    data = _parse_rec_form(db, user.id, concepto, importe, tipo, account_id, category_id,
                            cuenta_destino_id, nota, es_reintegrable, frecuencia,
                            dia_mes, mes, fecha_inicio, fecha_fin, modo)
-    if tipo == "transferencia" and not data["cuenta_destino_id"]:
-        return RedirectResponse("/movimientos", status_code=303)
-    db.add(RecurringTransaction(user_id=user.id, **data))
-    save(db)
-    return RedirectResponse("/movimientos", status_code=303)
+    if data:
+        db.add(RecurringTransaction(user_id=user.id, **data))
+        save(db)
+    return RedirectResponse("/recurrentes", status_code=303)
 
 
 @router.post("/recurrentes/{rid}/editar")
 def rec_editar(rid: int, concepto: str = Form(...), importe: float = Form(...),
-               tipo: str = Form("gasto"), account_id: int = Form(...),
+               tipo: str = Form("gasto"), account_id: str = Form(...),
                category_id: str = Form(""), cuenta_destino_id: str = Form(""),
                nota: str = Form(""), es_reintegrable: str = Form(""),
                frecuencia: str = Form("mensual"), dia_mes: str = Form("1"),
@@ -268,14 +321,14 @@ def rec_editar(rid: int, concepto: str = Form(...), importe: float = Form(...),
     rec = db.query(RecurringTransaction).filter(
         RecurringTransaction.id == rid, RecurringTransaction.user_id == user.id).first()
     if rec:
-        data = _parse_rec_form(concepto, importe, tipo, account_id, category_id,
+        data = _parse_rec_form(db, user.id, concepto, importe, tipo, account_id, category_id,
                                cuenta_destino_id, nota, es_reintegrable, frecuencia,
                                dia_mes, mes, fecha_inicio, fecha_fin, modo)
-        if not (tipo == "transferencia" and not data["cuenta_destino_id"]):
+        if data:
             for k, v in data.items():
                 setattr(rec, k, v)
             save(db)
-    return RedirectResponse("/movimientos", status_code=303)
+    return RedirectResponse("/recurrentes", status_code=303)
 
 
 @router.post("/recurrentes/{rid}/borrar")
@@ -285,7 +338,7 @@ def rec_borrar(rid: int, db: Session = Depends(get_db), user: User = Depends(req
     if rec:
         db.delete(rec)
         save(db)
-    return RedirectResponse("/movimientos", status_code=303)
+    return RedirectResponse("/recurrentes", status_code=303)
 
 
 @router.post("/recurrentes/{rid}/toggle")
@@ -295,7 +348,7 @@ def rec_toggle(rid: int, db: Session = Depends(get_db), user: User = Depends(req
     if rec:
         rec.activa = not rec.activa
         save(db)
-    return RedirectResponse("/movimientos", status_code=303)
+    return RedirectResponse("/recurrentes", status_code=303)
 
 
 @router.post("/recurrentes/{rid}/confirmar")
@@ -309,7 +362,7 @@ def rec_confirmar(rid: int, fecha: str = Form(...), next: str = Form("/"),
             recurring.confirmar(db, rec, f)
         except ValueError:
             pass
-    return RedirectResponse(next, status_code=303)
+    return RedirectResponse(_safe_next(next), status_code=303)
 
 
 @router.post("/recurrentes/{rid}/descartar")
@@ -323,4 +376,4 @@ def rec_descartar(rid: int, fecha: str = Form(...), next: str = Form("/"),
             recurring.descartar(db, rec, f)
         except ValueError:
             pass
-    return RedirectResponse(next, status_code=303)
+    return RedirectResponse(_safe_next(next), status_code=303)

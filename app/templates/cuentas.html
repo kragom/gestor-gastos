@@ -49,10 +49,11 @@
     {% if row.recientes %}
     <div class="muted" style="font-size:11px; text-transform:uppercase; letter-spacing:.05em; margin-bottom:6px">Últimos movimientos</div>
     {% for t in row.recientes %}
+    {% set entra = t.tipo == 'ingreso' or (t.tipo == 'transferencia' and t.cuenta_destino_id == row.cuenta.id) %}
     <div class="row-between" style="padding:5px 0; font-size:13.5px">
       <span>{{ t.concepto }}</span>
-      <span class="{{ 'amt-pos' if t.tipo=='ingreso' else 'amt-neg' }}">
-        {{ '+' if t.tipo=='ingreso' else '−' }}{{ t.importe | eur }}</span>
+      <span class="{{ 'amt-pos' if entra else 'amt-neg' }}">
+        {{ '+' if entra else '−' }}{{ t.importe | eur }}</span>
     </div>
     {% endfor %}
     {% else %}

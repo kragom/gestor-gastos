@@ -11,14 +11,16 @@ def _rows(transactions):
             "Fecha": t.fecha.isoformat(),
             "Concepto": t.concepto,
             "Tipo": t.tipo,
-            "Importe": t.importe if t.tipo == "ingreso" else -t.importe,
+            # Transferencias: importe positivo (no es gasto ni ingreso) y con destino.
+            "Importe": t.importe if t.tipo in ("ingreso", "transferencia") else -t.importe,
             "Cuenta": t.account.nombre if t.account else "",
+            "Cuenta destino": t.cuenta_destino.nombre if t.cuenta_destino else "",
             "Categoria": t.category.nombre if t.category else "",
             "Nota": t.nota or "",
         }
 
 
-HEADERS = ["Fecha", "Concepto", "Tipo", "Importe", "Cuenta", "Categoria", "Nota"]
+HEADERS = ["Fecha", "Concepto", "Tipo", "Importe", "Cuenta", "Cuenta destino", "Categoria", "Nota"]
 
 
 def to_csv(transactions) -> bytes:

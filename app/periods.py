@@ -16,6 +16,9 @@ def parse_period(mode: str | None, period: str | None):
                 anio = int(period[:4])
         except (ValueError, IndexError):
             pass
+    # Valores fuera de rango (p. ej. period=2026-13) daban error 500.
+    if not (1900 <= anio <= 2100) or not (1 <= mes <= 12):
+        anio, mes = today.year, today.month
     if mode == "year":
         start, end = date(anio, 1, 1), date(anio, 12, 31)
         return mode, anio, None, start, end

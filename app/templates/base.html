@@ -92,6 +92,16 @@
       <a href="/logout" class="theme-toggle topbar-logout" title="Cerrar sesión">{{ icon('logout', 20) | safe }}</a>
     </header>
     <main class="content">
+      {% if sync.enabled and (sync.pull_error or (sync.last_error and sync.pending)) %}
+      <div class="card" style="border:1px solid var(--danger); margin-bottom:16px">
+        <strong style="color:var(--danger)">⚠ Problema guardando en la nube.</strong>
+        <p class="muted" style="font-size:13px; margin-top:4px">
+          {% if sync.pull_error %}No se pudo cargar tu base de datos al arrancar, así que <strong>no se guardará nada</strong>
+          para no borrar los datos buenos. Espera unos minutos y vuelve a abrir la app (se reinicia sola).
+          {% else %}Los últimos cambios aún no están en la nube; se reintenta solo.{% endif %}
+          <a class="link" href="/mantenimiento">Ver estado</a></p>
+      </div>
+      {% endif %}
       {% block content %}{% endblock %}
     </main>
   </div>

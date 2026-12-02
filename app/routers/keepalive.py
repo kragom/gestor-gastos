@@ -1,89 +1,60 @@
-"""Mantenimiento del keep-alive: actualizar el token de GitHub desde la web.
+"""Mantenimiento: estado de la app (nube, keep-alive) y copia de seguridad.
 
-El usuario pega un nuevo Personal Access Token (PAT) de GitHub y la app lo
-usa para (1) guardarlo como secret cifrado del repositorio y (2) relanzar el
-workflow keep-alive. El token NO se almacena en la aplicación: se usa solo
-durante la petición.
+El keep-alive ya no necesita ningún token personal: el workflow de GitHub se
+relanza a sí mismo con su GITHUB_TOKEN y la propia app hace auto-ping.
 """
-import base64
+import os
+from datetime import datetime
 
-import requests
-from fastapi import APIRouter, Depends, Request, Form
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse, Response, RedirectResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..config import GITHUB_REPO
 from ..db import get_db
 from ..deps import require_user
-from ..models import User
+from ..models import User, Transaction
 from ..templating import templates
+from .. import persistence
 
 router = APIRouter()
 
-API = "https://api.github.com"
-SECRET_NAME = "KEEPALIVE_PAT"
-WORKFLOW = "keepalive.yml"
 
-
-def _headers(token: str) -> dict:
-    return {"Authorization": f"token {token}",
-            "Accept": "application/vnd.github+json"}
+def _es_propietario(db: Session, user: User) -> bool:
+    # La copia contiene la BD entera: solo para el primer usuario (el dueño).
+    return user.id == db.query(func.min(User.id)).scalar()
 
 
 @router.get("/mantenimiento", response_class=HTMLResponse)
-def mantenimiento(request: Request, ok: str = "", err: str = "", exp: str = "",
-                  db: Session = Depends(get_db), user: User = Depends(require_user)):
+def mantenimiento(request: Request, db: Session = Depends(get_db),
+                  user: User = Depends(require_user)):
+    from ..main import selfping
+    n_tx = db.query(func.count(Transaction.id)).filter(Transaction.user_id == user.id).scalar()
     return templates.TemplateResponse("mantenimiento.html", {
         "request": request, "user": user, "active": "mantenimiento",
-        "repo": GITHUB_REPO, "ok": ok, "err": err, "exp": exp,
+        "repo": GITHUB_REPO, "s": persistence.state, "ping": selfping,
+        "n_tx": n_tx, "propietario": _es_propietario(db, user),
+        "render": bool(os.getenv("RENDER")),
     })
 
 
-@router.post("/mantenimiento/token")
-def actualizar_token(token: str = Form(...),
-                     db: Session = Depends(get_db), user: User = Depends(require_user)):
-    token = token.strip()
-    if not token:
-        return RedirectResponse("/mantenimiento?err=Token+vac%C3%ADo", status_code=303)
+@router.post("/mantenimiento/sincronizar")
+def sincronizar(user: User = Depends(require_user)):
+    persistence.state["pending"] = True
+    persistence.flush()
+    return RedirectResponse("/mantenimiento", status_code=303)
+
+
+@router.get("/mantenimiento/copia")
+def copia(db: Session = Depends(get_db), user: User = Depends(require_user)):
+    if not _es_propietario(db, user):
+        return RedirectResponse("/mantenimiento", status_code=303)
+    tmp = persistence._snapshot()
     try:
-        # 1. Validar el token y leer su caducidad
-        u = requests.get(f"{API}/user", headers=_headers(token), timeout=20)
-        if u.status_code != 200:
-            return RedirectResponse(
-                "/mantenimiento?err=Token+no+v%C3%A1lido+o+sin+permisos", status_code=303)
-        exp = u.headers.get("github-authentication-token-expiration", "")
-
-        # 2. Obtener la clave pública del repo y cifrar el token
-        pk = requests.get(f"{API}/repos/{GITHUB_REPO}/actions/secrets/public-key",
-                          headers=_headers(token), timeout=20)
-        if pk.status_code != 200:
-            return RedirectResponse(
-                "/mantenimiento?err=Sin+acceso+a+los+secrets+(revisa+permisos+repo)",
-                status_code=303)
-        pkj = pk.json()
-        from nacl import encoding, public
-        pub = public.PublicKey(pkj["key"].encode(), encoding.Base64Encoder())
-        sealed = public.SealedBox(pub).encrypt(token.encode())
-        enc = base64.b64encode(sealed).decode()
-
-        # 3. Guardar/actualizar el secret
-        s = requests.put(
-            f"{API}/repos/{GITHUB_REPO}/actions/secrets/{SECRET_NAME}",
-            headers=_headers(token),
-            json={"encrypted_value": enc, "key_id": pkj["key_id"]}, timeout=20)
-        if s.status_code not in (201, 204):
-            return RedirectResponse(
-                "/mantenimiento?err=No+se+pudo+guardar+el+secret", status_code=303)
-
-        # 4. Relanzar el workflow keep-alive
-        requests.post(
-            f"{API}/repos/{GITHUB_REPO}/actions/workflows/{WORKFLOW}/dispatches",
-            headers=_headers(token), json={"ref": "main"}, timeout=20)
-
-        from urllib.parse import quote
-        return RedirectResponse(
-            f"/mantenimiento?ok=1&exp={quote(exp)}", status_code=303)
-    except Exception as e:  # noqa: BLE001
-        from urllib.parse import quote
-        return RedirectResponse(
-            f"/mantenimiento?err={quote('Error: ' + str(e)[:120])}", status_code=303)
+        data = open(tmp, "rb").read()
+    finally:
+        os.remove(tmp)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename=balance_{stamp}.db"})

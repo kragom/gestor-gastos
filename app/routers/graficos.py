@@ -17,7 +17,8 @@ router = APIRouter()
 @router.get("/graficos", response_class=HTMLResponse)
 def graficos(request: Request, anio: int | None = None, mes: int | None = None,
              db: Session = Depends(get_db), user: User = Depends(require_user)):
-    anio = anio or date.today().year
+    hoy = date.today()
+    anio = anio if anio and 1900 <= anio <= 2100 else hoy.year
     # mes 1-12 => distribución de ese mes; 0/None => todo el año.
     if mes and 1 <= mes <= 12:
         start, end = finance.month_bounds(anio, mes)
@@ -29,7 +30,9 @@ def graficos(request: Request, anio: int | None = None, mes: int | None = None,
     dist, dist_total = finance.spend_by_category(db, user.id, start, end)
     cat_txs = finance.transactions_by_category(db, user.id, start, end)
     comp = finance.year_comparison(db, user.id, anio)
-    monthly = finance.last_12_months(db, user.id, date(anio, 12, 1))
+    # Año en curso: los 12 meses que acaban en el mes actual (no meses futuros vacíos).
+    ref = date(anio, hoy.month, 1) if anio == hoy.year else date(anio, 12, 1)
+    monthly = finance.last_12_months(db, user.id, ref)
     meses = list(enumerate(finance.MESES, start=1))
     return templates.TemplateResponse("graficos.html", {
         "request": request, "user": user, "active": "graficos",

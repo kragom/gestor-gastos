@@ -4,68 +4,57 @@
 <div class="row-between">
   <div>
     <div class="eyebrow">Mantenimiento</div>
-    <h1 class="page-title">Keep-alive y token</h1>
-    <p class="page-sub">Renueva el token de GitHub para que la app no se duerma, sin salir de aquí.</p>
+    <h1 class="page-title">Estado de la app</h1>
+    <p class="page-sub">Dónde se guardan tus datos y qué mantiene la app despierta.</p>
   </div>
 </div>
 
-{% if ok %}
-<div class="card" style="border-color:var(--success, #16a34a); margin-bottom:16px">
-  <strong>✓ Token actualizado y keep-alive reiniciado.</strong>
-  {% if exp %}<p class="muted" style="margin-top:6px; font-size:13.5px">Nuevo token válido hasta: <strong>{{ exp }}</strong></p>{% endif %}
-</div>
-{% endif %}
-{% if err %}
-<div class="card" style="border-color:var(--danger); margin-bottom:16px">
-  <strong style="color:var(--danger)">No se pudo actualizar.</strong>
-  <p class="muted" style="margin-top:6px; font-size:13.5px">{{ err }}</p>
-</div>
-{% endif %}
+<div class="grid grid-2" style="gap:18px">
+  <div class="card">
+    <h3 style="font-size:18px; margin-bottom:10px">Guardado en la nube</h3>
+    {% if not s.enabled %}
+      <p class="muted">Sincronización desactivada (modo local).</p>
+    {% else %}
+      <div class="mov" style="border:none"><div class="mov-body">
+        <div class="mov-title">Carga al arrancar</div>
+        <div class="mov-sub">{% if s.pull_ok %}✓ Correcta{% if s.tx_at_start is not none %} · {{ s.tx_at_start }} movimientos{% endif %}{% else %}<span style="color:var(--danger)">✗ {{ s.pull_error or 'pendiente' }}</span>{% endif %}</div>
+      </div></div>
+      <div class="mov" style="border:none"><div class="mov-body">
+        <div class="mov-title">Último guardado</div>
+        <div class="mov-sub">{{ s.last_upload or 'aún ninguno desde el arranque' }} (UTC){% if s.pending %} · <strong>cambios pendientes</strong>{% endif %}</div>
+      </div></div>
+      <div class="mov" style="border:none"><div class="mov-body">
+        <div class="mov-title">Copia diaria</div>
+        <div class="mov-sub">{{ s.last_backup_day or 'se hará con el próximo guardado' }} · carpeta <code>backups/</code> del dataset</div>
+      </div></div>
+      {% if s.last_error %}
+      <p style="color:var(--danger); font-size:13px; margin-top:6px">Último error ({{ s.last_error_at }}): {{ s.last_error }}</p>
+      {% endif %}
+      <form method="post" action="/mantenimiento/sincronizar" style="margin-top:10px">
+        <button class="btn btn-sm" type="submit">Guardar ahora</button>
+      </form>
+    {% endif %}
+    {% if propietario %}
+    <p style="margin-top:14px"><a class="btn btn-sm" href="/mantenimiento/copia">Descargar copia de la base de datos</a></p>
+    {% endif %}
+    <p class="muted" style="font-size:12.5px; margin-top:10px">Tienes {{ n_tx }} movimientos.</p>
+  </div>
 
-<div class="card">
-  <h3 style="font-size:18px; margin-bottom:6px">¿Qué es esto?</h3>
-  <p class="muted" style="font-size:13.5px; margin-bottom:16px">
-    El servidor gratuito (Render) duerme la app tras un rato sin uso. Una tarea en GitHub la mantiene despierta,
-    pero usa un <em>token</em> que caduca. Cuando caduque (o si lo regeneras por seguridad), pégalo aquí y la app
-    lo actualizará automáticamente. El token <strong>no se guarda</strong> en la aplicación: solo se usa para
-    guardarlo cifrado en GitHub.</p>
-
-  <h3 style="font-size:16px; margin-bottom:8px">Cómo generar el token en GitHub</h3>
-  <p style="margin-bottom:12px">
-    <a class="btn btn-primary" target="_blank" rel="noopener"
-       href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=Balance%20keep-alive">
-       Generar token en GitHub →</a>
-  </p>
-  <p class="muted" style="font-size:13px; margin-bottom:12px">
-    Este enlace abre GitHub con los permisos <strong>repo</strong> y <strong>workflow</strong> ya marcados.
-    Solo tienes que elegir la caducidad, pulsar <em>Generate token</em> y copiar el valor (empieza por <code>ghp_</code>).</p>
-  <ol class="help-list" style="margin-bottom:18px">
-    <li>Abre el enlace de arriba (o entra en <em>github.com → Settings → Developer settings → Personal access tokens → Tokens (classic)</em>).</li>
-    <li>Comprueba que están marcados <strong>repo</strong> y <strong>workflow</strong>.</li>
-    <li>En caducidad elige lo que prefieras (a más tiempo, menos mantenimiento).</li>
-    <li>Pulsa <em>Generate token (classic)</em> y copia el token.</li>
-    <li>Pégalo abajo y pulsa <em>Actualizar</em>.</li>
-  </ol>
-
-  <form method="post" action="/mantenimiento/token">
-    <label class="field"><span>Nuevo token de GitHub (repositorio {{ repo }})</span>
-      <input name="token" type="password" required autocomplete="off"
-             placeholder="ghp_..." spellcheck="false"></label>
-    <div class="text-right">
-      <button class="btn btn-primary" type="submit">Actualizar token y reiniciar keep-alive</button>
-    </div>
-  </form>
-</div>
-
-<div class="card" style="margin-top:16px">
-  <h3 style="font-size:16px; margin-bottom:6px">Si prefieres hacerlo a mano</h3>
-  <p class="muted" style="font-size:13px; margin-bottom:12px">
-    También puedes actualizar el secret directamente en GitHub y luego relanzar el workflow:</p>
-  <div class="text-left" style="display:flex; flex-wrap:wrap; gap:8px">
-    <a class="btn" target="_blank" rel="noopener"
-       href="https://github.com/{{ repo }}/settings/secrets/actions/KEEPALIVE_PAT">Editar secret KEEPALIVE_PAT →</a>
-    <a class="btn" target="_blank" rel="noopener"
-       href="https://github.com/{{ repo }}/actions/workflows/keepalive.yml">Ver / lanzar workflow →</a>
+  <div class="card">
+    <h3 style="font-size:18px; margin-bottom:10px">Que no se duerma</h3>
+    <p class="muted" style="font-size:13.5px; margin-bottom:10px">
+      El plan gratis de Render duerme la app tras ~15 min sin visitas. Hay dos vigilantes, y
+      <strong>ninguno necesita tokens que caduquen</strong>:</p>
+    <ol class="help-list" style="margin-bottom:12px">
+      <li><strong>Auto-ping</strong> de la propia app cada 10 min.
+        <span class="muted" style="font-size:12.5px">
+        {% if ping.url %}Último OK: {{ ping.last_ok or 'aún no' }}{% if ping.last_error %} · error: {{ ping.last_error }}{% endif %}
+        {% else %}Inactivo (solo funciona en Render).{% endif %}</span></li>
+      <li><strong>Tarea de GitHub</strong> que hace ping cada 2,5 min y se relanza sola; un cron cada 30 min
+        la rearranca si se corta.</li>
+    </ol>
+    <a class="btn btn-sm" target="_blank" rel="noopener"
+       href="https://github.com/{{ repo }}/actions/workflows/keepalive.yml">Ver la tarea en GitHub →</a>
   </div>
 </div>
 {% endblock %}

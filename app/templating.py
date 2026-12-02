@@ -78,6 +78,8 @@ templates.env.globals["MESES"] = MESES
 templates.env.globals["month_name"] = month_name
 templates.env.globals["today"] = date.today
 templates.env.globals["CATEGORY_ICONS"] = CATEGORY_ICONS
+from . import persistence as _persistence  # noqa: E402
+templates.env.globals["sync"] = _persistence.state
 
 
 # --- Compatibilidad de firma para TemplateResponse ---

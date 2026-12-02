@@ -1,4 +1,6 @@
 """Categorías: crear, editar, reordenar, archivar."""
+import re
+
 from fastapi import APIRouter, Depends, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import func
@@ -11,6 +13,10 @@ from ..templating import templates
 from ..store import save
 
 router = APIRouter()
+
+
+def _color(c: str, actual: str = "#1f5c46") -> str:
+    return c if re.fullmatch(r"#[0-9a-fA-F]{6}", c or "") else actual
 
 
 def _counts(db: Session, user_id: int):
@@ -40,8 +46,9 @@ def crear(nombre: str = Form(...), tipo: str = Form("gasto"), icono: str = Form(
           user: User = Depends(require_user)):
     maxo = (db.query(func.coalesce(func.max(Category.orden), 0))
             .filter(Category.user_id == user.id).scalar() or 0)
-    db.add(Category(user_id=user.id, nombre=nombre.strip() or "Categoría", tipo=tipo,
-                    icono=icono, color=color, orden=maxo + 1))
+    db.add(Category(user_id=user.id, nombre=nombre.strip() or "Categoría",
+                    tipo=tipo if tipo in ("gasto", "ingreso") else "gasto",
+                    icono=icono[:40], color=_color(color), orden=maxo + 1))
     save(db)
     return RedirectResponse("/categorias", status_code=303)
 
@@ -53,8 +60,8 @@ def editar(cid: int, nombre: str = Form(...), icono: str = Form("tag"),
     c = db.query(Category).filter(Category.id == cid, Category.user_id == user.id).first()
     if c:
         c.nombre = nombre.strip() or c.nombre
-        c.icono = icono
-        c.color = color
+        c.icono = icono[:40]
+        c.color = _color(color, c.color)
         save(db)
     return RedirectResponse("/categorias", status_code=303)
 

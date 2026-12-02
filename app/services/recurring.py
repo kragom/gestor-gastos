@@ -8,12 +8,15 @@ el servicio se duerme). El proceso es idempotente: se apoya en
 from __future__ import annotations
 
 import calendar
+import threading
 from datetime import date
 
 from sqlalchemy.orm import Session
 
 from ..models import RecurringTransaction, Transaction, User
 from ..store import save
+
+_gen_lock = threading.RLock()
 
 
 def _ultimo_dia(anio: int, mes: int) -> int:
@@ -91,6 +94,14 @@ def _crear_tx(db: Session, rec: RecurringTransaction, f: date) -> Transaction:
 
 
 def generar(db: Session, user: User, hoy: date | None = None) -> list[dict]:
+    # Un solo proceso: el lock evita que dos cargas simultáneas del Inicio
+    # (PWA + navegador, doble refresco) generen los mismos movimientos dos veces.
+    with _gen_lock:
+        db.expire_all()
+        return _generar(db, user, hoy)
+
+
+def _generar(db: Session, user: User, hoy: date | None = None) -> list[dict]:
     """Procesa las plantillas del usuario.
 
     - modo `automatico`: crea las transacciones vencidas y avanza
@@ -126,11 +137,15 @@ def generar(db: Session, user: User, hoy: date | None = None) -> list[dict]:
 
 
 def confirmar(db: Session, rec: RecurringTransaction, f: date) -> None:
-    """Crea la transacción de una ocurrencia propuesta y avanza el puntero."""
-    _crear_tx(db, rec, f)
-    if not rec.ultima_generacion or f > rec.ultima_generacion:
+    """Crea la transacción de una ocurrencia propuesta y avanza el puntero.
+    Si ya estaba procesada (doble clic), no hace nada."""
+    with _gen_lock:
+        db.refresh(rec)
+        if rec.ultima_generacion and f <= rec.ultima_generacion:
+            return
+        _crear_tx(db, rec, f)
         rec.ultima_generacion = f
-    save(db)
+        save(db)
 
 
 def descartar(db: Session, rec: RecurringTransaction, f: date) -> None:

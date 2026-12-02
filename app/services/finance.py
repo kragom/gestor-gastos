@@ -22,19 +22,40 @@ def account_balance(db: Session, account: Account) -> float:
     # Movimientos con esta cuenta como origen: ingreso suma, gasto/transferencia resta.
     total = db.query(func.coalesce(func.sum(
         case((Transaction.tipo == "ingreso", Transaction.importe), else_=-Transaction.importe)
-    ), 0.0)).filter(Transaction.account_id == account.id).scalar() or 0.0
+    ), 0.0)).filter(Transaction.account_id == account.id,
+                    Transaction.user_id == account.user_id).scalar() or 0.0
     # Transferencias que entran en esta cuenta (cuenta destino): suman.
     entradas = db.query(func.coalesce(func.sum(Transaction.importe), 0.0)).filter(
         Transaction.cuenta_destino_id == account.id,
+        Transaction.user_id == account.user_id,
         Transaction.tipo == "transferencia").scalar() or 0.0
     return round(account.saldo_inicial + total + entradas, 2)
+
+
+def balances(db: Session, user_id: int) -> dict:
+    """Saldo de todas las cuentas del usuario con 2 consultas (en vez de 2 por cuenta)."""
+    out = dict(db.query(Account.id, Account.saldo_inicial)
+               .filter(Account.user_id == user_id).all())
+    for aid, s in (db.query(Transaction.account_id, func.sum(
+            case((Transaction.tipo == "ingreso", Transaction.importe), else_=-Transaction.importe)))
+            .filter(Transaction.user_id == user_id).group_by(Transaction.account_id)):
+        if aid in out:
+            out[aid] = (out[aid] or 0.0) + (s or 0.0)
+    for aid, s in (db.query(Transaction.cuenta_destino_id, func.sum(Transaction.importe))
+                   .filter(Transaction.user_id == user_id, Transaction.tipo == "transferencia",
+                           Transaction.cuenta_destino_id.isnot(None))
+                   .group_by(Transaction.cuenta_destino_id)):
+        if aid in out:
+            out[aid] = (out[aid] or 0.0) + (s or 0.0)
+    return {k: round(v or 0.0, 2) for k, v in out.items()}
 
 
 def accounts_with_balance(db: Session, user_id: int):
     accounts = (db.query(Account)
                 .filter(Account.user_id == user_id)
                 .order_by(Account.orden, Account.id).all())
-    return [(a, account_balance(db, a)) for a in accounts]
+    bal = balances(db, user_id)
+    return [(a, bal.get(a.id, 0.0)) for a in accounts]
 
 
 def primary_account(db: Session, user_id: int) -> Account | None:
@@ -49,7 +70,8 @@ def home_accounts(db: Session, user_id: int):
     accounts = (db.query(Account)
                 .filter(Account.user_id == user_id, Account.mostrar_inicio == True)  # noqa: E712
                 .order_by(Account.orden, Account.id).all())
-    rows = [(a, account_balance(db, a)) for a in accounts]
+    bal = balances(db, user_id)
+    rows = [(a, bal.get(a.id, 0.0)) for a in accounts]
     total = round(sum(b for _, b in rows), 2)
     return rows, total
 
@@ -89,6 +111,12 @@ def spend_by_category(db: Session, user_id: int, start: date, end: date):
             .group_by(Category.id)
             .order_by(func.sum(Transaction.importe).desc()).all())
     total = sum(r.total for r in rows) or 0.0
+    # Gastos sin categoría: antes no salían y el total no cuadraba con "Gastos".
+    sin_cat = db.query(func.coalesce(func.sum(Transaction.importe), 0.0)).filter(
+        Transaction.user_id == user_id, Transaction.tipo == "gasto",
+        Transaction.category_id.is_(None),
+        Transaction.fecha >= start, Transaction.fecha <= end).scalar() or 0.0
+    total += sin_cat
     result = []
     for cat, amount in rows:
         pct = (amount / total * 100.0) if total else 0.0
@@ -96,6 +124,11 @@ def spend_by_category(db: Session, user_id: int, start: date, end: date):
             "id": cat.id, "nombre": cat.nombre, "color": cat.color,
             "icono": cat.icono, "importe": round(amount, 2), "pct": round(pct, 1),
         })
+    if sin_cat > 0.004:
+        result.append({"id": None, "nombre": "Sin categoría", "color": "#9ca3af",
+                       "icono": "tag", "importe": round(sin_cat, 2),
+                       "pct": round(sin_cat / total * 100.0, 1) if total else 0.0})
+        result.sort(key=lambda d: -d["importe"])
     return result, round(total, 2)
 
 

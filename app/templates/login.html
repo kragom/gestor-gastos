@@ -26,7 +26,7 @@
       <button class="btn btn-primary" style="width:100%; justify-content:center" type="submit">Entrar</button>
     </form>
     <div class="divider"></div>
-    <p class="muted" style="text-align:center">¿No tienes cuenta? <a class="link" href="/register">Crear cuenta</a></p>
+    {% if registro %}<p class="muted" style="text-align:center">¿No tienes cuenta? <a class="link" href="/register">Crear cuenta</a></p>{% endif %}
     <p class="muted" style="text-align:center; font-size:12.5px; margin-top:10px">Demo: demo@balance.local · demo1234</p>
   </div>
 </div>

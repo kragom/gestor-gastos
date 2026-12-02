@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from ..db import get_db
 from ..deps import require_user
@@ -23,10 +23,14 @@ def savings_income(db: Session, user_id: int, start, end) -> float:
                        Transaction.tipo == "ingreso",
                        Transaction.fecha >= start, Transaction.fecha <= end)
                .scalar() or 0.0)
-    # Transferencias que entran en cuentas de ahorro (aportaciones al ahorro).
+    # Transferencias que entran en cuentas de ahorro desde cuentas que NO son de
+    # ahorro (mover dinero entre dos cuentas de ahorro no es aportar).
+    origen = aliased(Account)
     transferido = (db.query(func.coalesce(func.sum(Transaction.importe), 0.0))
                    .join(Account, Account.id == Transaction.cuenta_destino_id)
+                   .join(origen, origen.id == Transaction.account_id)
                    .filter(Transaction.user_id == user_id, Account.tipo == "ahorro",
+                           origen.tipo != "ahorro",
                            Transaction.tipo == "transferencia",
                            Transaction.fecha >= start, Transaction.fecha <= end)
                    .scalar() or 0.0)
@@ -50,8 +54,7 @@ def dashboard(request: Request, mode: str = "month", period: str | None = None,
 
     dist, dist_total = finance.spend_by_category(db, user.id, start, end)
     cat_txs = finance.transactions_by_category(db, user.id, start, end)
-    _, reint_total = finance.pending_reintegrables(db, user.id)
-    reint_rows, _ = finance.pending_reintegrables(db, user.id)
+    reint_rows, reint_total = finance.pending_reintegrables(db, user.id)
 
     budget = None
     if mes:
