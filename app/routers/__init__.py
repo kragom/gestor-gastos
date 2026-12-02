@@ -1,7 +1,7 @@
 from . import (
     auth, dashboard, movimientos, graficos, presupuestos,
     reintegrables, extraordinarios, categorias, cuentas, ajustes,
-    keepalive, api,
+    keepalive, api, api_v2,
 )
 
 all_routers = [
@@ -17,4 +17,5 @@ all_routers = [
     ajustes.router,
     keepalive.router,
     api.router,
+    api_v2.router,
 ]

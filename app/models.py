@@ -147,6 +147,23 @@ class RecurringTransaction(Base):
     category: Mapped["Category"] = relationship(foreign_keys=[category_id])
 
 
+class ApiKey(Base):
+    """Clave de API de acceso completo (lectura + alta/edición de movimientos).
+
+    Solo se guarda el hash SHA-256; el valor en claro se muestra una única vez
+    al generarla. Se puede revocar desde Ajustes.
+    """
+    __tablename__ = "api_keys"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    nombre: Mapped[str] = mapped_column(String(80), default="Clave")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    prefijo: Mapped[str] = mapped_column(String(16), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revocada: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class MonthClose(Base):
     __tablename__ = "month_close"
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -96,6 +96,56 @@
     lo abres tú desde el Atajo.</p>
 </div>
 
+<div class="card" id="api-keys" style="margin-top:18px">
+  <h3 style="font-size:18px; margin-bottom:6px">Acceso completo por API</h3>
+  <p class="muted" style="font-size:13.5px; margin-bottom:12px">
+    Claves para herramientas de confianza (por ejemplo, un asistente que importa movimientos).
+    Permiten <strong>leer</strong> cuentas, categorías y movimientos, y <strong>crear o editar</strong>
+    movimientos (también transferencias). <strong>No pueden borrar nada.</strong>
+    La clave solo se muestra una vez; si la pierdes, revócala y crea otra.</p>
+
+  {% if nueva_clave %}
+  <div class="card" style="border:1px solid var(--brand); margin-bottom:14px" x-data="{ copied:false }">
+    <strong>Nueva clave — cópiala ahora, no se volverá a mostrar:</strong>
+    <input id="newkey" value="{{ nueva_clave }}" readonly onclick="this.select()"
+      style="font-family:monospace; font-size:12px; margin-top:8px; width:100%">
+    <button type="button" class="btn btn-sm" style="margin-top:8px"
+      @click="const i=document.getElementById('newkey'); i.select(); try{document.execCommand('copy')}catch(e){}; copied=true; setTimeout(()=>copied=false,1500)">
+      <span x-show="!copied">Copiar clave</span><span x-show="copied">Copiado ✓</span></button>
+  </div>
+  {% endif %}
+
+  {% for k in api_keys %}
+  <div class="mov" style="border:none">
+    <div class="mov-body">
+      <div class="mov-title">{{ k.nombre }} <span class="muted" style="font-family:monospace; font-size:12px">{{ k.prefijo }}…</span></div>
+      <div class="mov-sub">Creada {{ k.created_at.strftime('%d/%m/%Y') }}
+        · {% if k.last_used_at %}último uso {{ k.last_used_at.strftime('%d/%m/%Y %H:%M') }} UTC{% else %}sin usar{% endif %}
+        {% if k.revocada %} · <strong>revocada</strong>{% endif %}</div>
+    </div>
+    {% if not k.revocada %}
+    <form method="post" action="/ajustes/api-keys/{{ k.id }}/revocar"
+      onsubmit="return confirm('¿Revocar esta clave? Dejará de funcionar al instante.')">
+      <button class="btn btn-sm" style="color:var(--danger)" type="submit">Revocar</button>
+    </form>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="muted" style="font-size:13px">No hay claves creadas.</p>
+  {% endfor %}
+
+  <form method="post" action="/ajustes/api-keys/nueva" class="flex gap" style="margin-top:12px; flex-wrap:wrap">
+    <input name="nombre" placeholder="Nombre (p. ej. Asistente)" maxlength="80" style="flex:1; min-width:180px">
+    <button class="btn btn-primary" type="submit">Generar clave</button>
+  </form>
+  <p class="muted" style="font-size:12.5px; margin-top:10px">
+    Endpoints (cabecera <code>Authorization: Bearer bal_…</code>):
+    <code>GET {{ api_base }}/api/v2/cuentas</code>, <code>/categorias</code>,
+    <code>/movimientos?desde=&amp;hasta=&amp;cuenta=</code>;
+    <code>POST /api/v2/movimientos</code> (lote, omite duplicados);
+    <code>PATCH /api/v2/movimientos/{id}</code>.</p>
+</div>
+
 <div class="card" style="margin-top:18px">
   <h3 style="font-size:18px; margin-bottom:6px">Sobre Balance</h3>
   <p class="muted" style="font-size:13.5px">{{ APP_TAGLINE }} Tus datos se guardan en privado y sincronizados — al contrario que tus ahorros. Se instala como app (PWA) desde el navegador del móvil, para tener las malas noticias siempre a mano.</p>
