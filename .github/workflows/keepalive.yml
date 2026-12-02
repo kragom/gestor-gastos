@@ -10,7 +10,7 @@ on:
     - cron: '*/30 * * * *'
 permissions:
   actions: write
-  contents: read
+  contents: write
 concurrency:
   group: keepalive
   cancel-in-progress: false   # el siguiente espera a que acabe el actual: sin huecos
@@ -19,6 +19,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
+      # GitHub desactiva los workflows programados de un repo sin commits en 60 días.
+      # Si el último commit tiene más de 40 días, se hace un commit mínimo
+      # ([skip ci] y [skip render]: no lanza despliegues).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Evitar la desactivación por inactividad (60 días)
+        run: |
+          last=$(git log -1 --format=%ct)
+          age=$(( ($(date +%s) - last) / 86400 ))
+          echo "Último commit hace $age días"
+          if [ "$age" -ge 40 ]; then
+            date -u +%Y-%m-%dT%H:%M:%SZ > .github/keepalive-stamp
+            git config user.name "keepalive-bot"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive-stamp
+            git commit -m "keepalive: actividad del repositorio [skip ci] [skip render]"
+            git push || echo "No se pudo hacer push (se reintentará en el próximo ciclo)"
+          fi
+
       - name: Ping continuo a /healthz (~5h40m)
         run: |
           URL="https://gestor-gastos-7u4b.onrender.com/healthz"
